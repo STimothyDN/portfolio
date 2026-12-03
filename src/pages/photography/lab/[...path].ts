@@ -1,5 +1,5 @@
 /*
- * The Film Lab moved to lab.timo3.dev (the film-labs repo). Its old links, and
+ * The film lab (now shoot.dev.scan) moved to lab.timo3.dev (the film-labs repo). Its old links, and
  * the QR codes on labels already printed, keep working: anything under
  * /photography/lab is sent, permanently, to the same path there, query and all
  * (/photography/lab/r/R-010 → https://lab.timo3.dev/r/R-010).

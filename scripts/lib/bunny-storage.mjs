@@ -1,6 +1,6 @@
 /**
  * Bunny.net Storage helpers for upload-shoot.mjs (digital shoots). Film scans
- * are uploaded by Film Labs' ingest (npm run ingest, in the film-labs repo).
+ * are uploaded by shoot.dev.scan's ingest (npm run ingest, in the film-labs repo).
  */
 
 import { access } from 'node:fs/promises';

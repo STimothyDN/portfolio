@@ -62,12 +62,12 @@ export interface FilmPhotoData {
 	n: number;
 	x: number;
 	c?: string;
-	/** What the Film Lab logbook shares for this frame (exposure, lens, place, note). */
+	/** What the shoot.dev.scan logbook shares for this frame (exposure, lens, place, note). */
 	e?: PublicExposure;
 }
 
 /**
- * What the public lightbox gets for one frame, as Film Labs shares it (GET /v1/public/desk).
+ * What the public lightbox gets for one frame, as shoot.dev.scan shares it (GET /v1/public/desk).
  * Short keys: it ships with every shared scan.
  */
 export interface PublicExposure {

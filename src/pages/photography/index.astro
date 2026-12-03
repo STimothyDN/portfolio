@@ -9,11 +9,11 @@ import { bunnyUrl } from '../../utils/bunny';
 import { getFilmDesk, rollFolder, toFilmDeskData } from '../../utils/film';
 import { publishedExposures, publishedLoaded, publishedMarks } from '../../utils/published';
 
-// The whole desk comes from Film Labs. A production build without it fails on purpose,
+// The whole desk comes from shoot.dev.scan. A production build without it fails on purpose,
 // so the live site keeps its last good desk instead of going blank.
 const filmDesk = await getFilmDesk();
 if (!filmDesk.ok && import.meta.env.PROD) {
-	throw new Error('The film desk couldn’t be read from Film Labs (FILM_LAB_API_URL). Not building an empty desk.');
+	throw new Error('The film desk couldn’t be read from shoot.dev.scan (FILM_LAB_API_URL). Not building an empty desk.');
 }
 const rolls = filmDesk.rolls;
 // Exposure, lens and place, for rolls the owner chose to share; and their marks.
