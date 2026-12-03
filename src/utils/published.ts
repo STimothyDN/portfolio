@@ -1,7 +1,7 @@
 /**
  * What the owner's logbook shares with the public film desk: per scan, the
  * frame's public details (exposure, lens, place, notes, for rolls that share
- * them); the owner's grease-pencil marks; and what's loaded now. Film Labs
+ * them); the owner's grease-pencil marks; and what's loaded now. shoot.dev.scan
  * works all of it out and sends it with the desk (GET /v1/public/desk, read
  * once per build by ./film.ts); these are views of that one answer.
  */

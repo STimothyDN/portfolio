@@ -672,7 +672,7 @@ const toLightbox = (i: number) => {
 function buildLightboxRecord(i: number) {
 	const p = photos[i];
 	const roll = props.rolls[p.r];
-	// What the Film Lab logbook shares for this frame: settings in the lightbox's
+	// What the shoot.dev.scan logbook shares for this frame: settings in the lightbox's
 	// spec rows (the same ones a digital shoot's EXIF fills), the place, a note.
 	const e = p.e;
 	const hasExposure = !!(e && (e.a || e.s || e.l || e.fl || e.i));

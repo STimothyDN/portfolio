@@ -4,12 +4,12 @@ import type { PublishedExposures } from './published';
 import { setCdnAccess } from './bunny';
 
 /*
- * The film desk comes from Film Labs, which owns it: every roll and scan, the
+ * The film desk comes from shoot.dev.scan, which owns it: every roll and scan, the
  * display names of cameras, stocks and labs, and what the logbook shares. One
  * request to GET /v1/public/desk (FILM_LAB_API_URL, default
- * https://lab.timo3.dev/api) per build; Film Labs rebuilds the site when the
+ * https://lab.timo3.dev/api) per build; shoot.dev.scan rebuilds the site when the
  * desk changes. In `npm run dev` it's asked again every few seconds, so a
- * local Film Labs (FILM_LAB_API_URL=http://localhost:4321/api) shows edits live.
+ * local shoot.dev.scan (FILM_LAB_API_URL=http://localhost:4321/api) shows edits live.
  */
 
 /** A scan on a roll. `priority` sets how close to the top of the pile a print lands (1–5); `tone` is the scan's measured black point, key and white point. */
@@ -68,7 +68,7 @@ interface PublicDesk {
 }
 
 export interface FilmDesk {
-	/** False when Film Labs couldn't be reached: everything below is empty. */
+	/** False when shoot.dev.scan couldn't be reached: everything below is empty. */
 	ok: boolean;
 	rolls: FilmRoll[];
 	labels: FilmLabels;
@@ -88,7 +88,7 @@ const EMPTY: FilmDesk = { ok: false, rolls: [], labels: { cameras: {}, stocks: {
 // Once per build; on the server (the old lab's pages) every minute; in dev every few seconds.
 const FRESH_FOR_MS = import.meta.env.DEV ? 3_000 : 60_000;
 let cached: { at: number; desk: Promise<FilmDesk> } | undefined;
-/** The last desk that loaded, for when Film Labs doesn't answer. */
+/** The last desk that loaded, for when shoot.dev.scan doesn't answer. */
 let lastGood: FilmDesk | undefined;
 let labels: FilmLabels = EMPTY.labels;
 
@@ -116,7 +116,7 @@ async function fetchDesk(): Promise<FilmDesk> {
 	}
 }
 
-/** The film desk from Film Labs. Never throws: `ok` says whether it loaded (the film page refuses to build without it). */
+/** The film desk from shoot.dev.scan. Never throws: `ok` says whether it loaded (the film page refuses to build without it). */
 export function getFilmDesk(): Promise<FilmDesk> {
 	if (!cached || Date.now() - cached.at > FRESH_FOR_MS) cached = { at: Date.now(), desk: fetchDesk() };
 	return cached.desk;

@@ -9,7 +9,6 @@
     "preview": "astro preview",
     "astro": "astro",
     "upload-shoot": "node --env-file=.env scripts/upload-shoot.mjs",
-    "upload-film": "node scripts/upload-film.mjs",
     "generate-caption": "node --env-file=.env scripts/generate-caption.mjs",
     "sync-work": "node --env-file-if-exists=.env scripts/sync-work.mjs"
   },

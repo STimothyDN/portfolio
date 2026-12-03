@@ -75,6 +75,6 @@ export const collections = {
 				path: ['coverPhoto'],
 			}),
 	}),
-	// The film desk isn't content here any more: Film Labs owns it, and
-	// src/utils/film.ts reads it from the Film Labs API when the site builds.
+	// The film desk isn't content here any more: shoot.dev.scan owns it, and
+	// src/utils/film.ts reads it from the shoot.dev.scan API when the site builds.
 };
