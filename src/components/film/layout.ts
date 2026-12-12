@@ -30,6 +30,18 @@ export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.ma
 /** How strongly priority pulls a print into the pile: each step triples the odds. */
 export const priorityWeight = (priority: number) => 3 ** (clamp(priority, 1, 5) - 1);
 
+/** The most a brand-new roll's odds are raised, and how many days it takes that to halve. */
+const RECENT_BONUS = 0.35;
+const RECENT_HALF_LIFE = 90;
+
+/**
+ * A small nudge toward recent rolls, by days since the newest one on the desk:
+ * ×1.35 for the newest, easing down to ×1. Older prints never drop below their
+ * rating's own odds, and it's far less than a star is worth (×3), so it only
+ * settles near-ties.
+ */
+export const recencyWeight = (days: number) => 1 + RECENT_BONUS * 0.5 ** (Math.max(0, days) / RECENT_HALF_LIFE);
+
 /**
  * Weighted sample without replacement (Efraimidis–Spirakis): favorites are
  * almost always picked, filler only sometimes — so big archives still make a
@@ -105,10 +117,10 @@ export function deskWorld(band: Size): DeskWorld {
 	return { w: band.w * s, h: band.h * s, long, fit, home, max };
 }
 
-/** How many prints the pile holds: enough to cover the desk about twice. */
+/** How many prints the pile holds: enough to cover the desk about one and a half times. */
 export function pileCapacity(area: Size, long: number): number {
 	const printArea = long * long * 0.667;
-	return Math.round(clamp(((area.w * area.h) / printArea) * 1.8, 14, 64));
+	return Math.round(clamp(((area.w * area.h) / printArea) * 1.8, 14, 76));
 }
 
 export interface PileSlot {

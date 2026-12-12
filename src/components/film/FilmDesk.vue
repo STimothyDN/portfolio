@@ -273,6 +273,7 @@ import {
 	pileCapacity,
 	printSize,
 	priorityWeight,
+	recencyWeight,
 	stackOrder,
 	weightedSample,
 	type DeskWorld,
@@ -918,13 +919,16 @@ function revealPrint(i: number) {
 	if (dx || dy) moveCam(clampCam({ z: cam.z, x: cam.x + dx, y: cam.y + dy }), 0.45);
 }
 
-/** Swap the prints in view to sharper scans when zoomed past their thumbnails. */
+/**
+ * Swap the prints in view to sharper scans when zoomed past their thumbnails.
+ * Each swaps once its sharper scan has loaded, so a slow or failed one leaves
+ * the print as it was.
+ */
 function sharpen() {
 	const dpr = Math.min(window.devicePixelRatio || 1, 2);
 	const need = printLong.value * cam.z * dpr;
 	if (need <= thumbLong * 1.15) return;
 	const long = SHARP_STEPS.find((s) => s >= need) ?? SHARP_STEPS[SHARP_STEPS.length - 1];
-	let next: Map<number, number> | null = null;
 	for (const e of pile) {
 		const t = targets.get(e.i);
 		if (!t || (sharp.value.get(e.i) ?? thumbLong) >= long) continue;
@@ -932,9 +936,12 @@ function sharpen() {
 		const sx = t.x * cam.z + cam.x;
 		const sy = t.y * cam.z + cam.y;
 		if (sx + r < 0 || sx - r > geo.W || sy + r < 0 || sy - r > geo.H) continue;
-		(next ??= new Map(sharp.value)).set(e.i, long);
+		const img = new Image();
+		img.onload = () => {
+			if ((sharp.value.get(e.i) ?? thumbLong) < long) sharp.value = new Map(sharp.value).set(e.i, long);
+		};
+		img.src = scanUrl(e.i, long);
 	}
-	if (next) sharp.value = next;
 }
 
 /* ── The pile ───────────────────────────────────────────────────────── */
@@ -947,12 +954,21 @@ interface PileEntry {
 let pile: PileEntry[] = [];
 let zTop = 0;
 
+/** Prints whose scan wouldn't load this visit: left in the box. */
+const broken = new Set<number>();
+
+const DAY = 86_400_000;
+const newestRoll = Math.max(...props.rolls.map((r) => Date.parse(r.developed)));
+const rollRecency = props.rolls.map((r) => recencyWeight((newestRoll - Date.parse(r.developed)) / DAY));
+/** A print's pull into the pile: mostly its stars, with a small nudge for recent rolls. */
+const pull = (i: number) => priorityWeight(photos[i].p) * rollRecency[photos[i].r];
+
 function buildPile() {
 	const rand = mulberry32((Math.random() * 2 ** 32) >>> 0);
 	const area = world;
 	const picked = weightedSample(
-		allPhotoIndices,
-		(i) => priorityWeight(photos[i].p),
+		allPhotoIndices.filter((i) => !broken.has(i)),
+		pull,
 		pileCapacity(area, printLong.value),
 		rand
 	);
@@ -963,9 +979,12 @@ function buildPile() {
 	pileSet.value = new Set(stacked);
 }
 
-/** Warm the cache for the prints people will see first, without stalling forever. */
-function preload(indices: number[], timeout = 1400) {
-	const loads = indices.map(
+/**
+ * Start loading the pile's scans, top prints first, and wait a moment for the
+ * ones people will see first. (Any still on their way are tossed when they arrive.)
+ */
+function preloadPile(first = 24, timeout = 1400) {
+	const loads = pile.map((e) => e.i).reverse().map(
 		(i) =>
 			new Promise<void>((resolve) => {
 				const img = new Image();
@@ -973,7 +992,7 @@ function preload(indices: number[], timeout = 1400) {
 				img.src = thumbUrl(i);
 			})
 	);
-	return Promise.race([Promise.all(loads), new Promise((r) => setTimeout(r, timeout))]);
+	return Promise.race([Promise.all(loads.slice(0, first)), new Promise((r) => setTimeout(r, timeout))]);
 }
 
 /* ── Layout + motion ────────────────────────────────────────────────── */
@@ -1070,6 +1089,8 @@ async function applyLayout(kind: Kind) {
 
 	const before = targets;
 	targets = next;
+	// Filed into strips, frames show up right away, scanned or not.
+	if (mode.value !== 'pile') [...waiting.keys()].forEach(release);
 	const leaving = rendered.value.filter((i) => !next.has(i));
 	rendered.value = [...order, ...leaving];
 	await nextTick();
@@ -1084,6 +1105,10 @@ async function applyLayout(kind: Kind) {
 		for (const [i, t] of next) {
 			const el = els.get(i);
 			if (!el) continue;
+			if (mode.value === 'pile' && !hasScan(el)) {
+				tossWhenReady(i, el, 0, reduce);
+				continue;
+			}
 			gsap.killTweensOf(el);
 			gsap.set(el, { xPercent: -50, yPercent: -50, x: t.x, y: t.y, rotation: t.r, scale: t.s, opacity: 1, zIndex: t.z * 2 });
 		}
@@ -1094,7 +1119,7 @@ async function applyLayout(kind: Kind) {
 	if (kind === 'toss') {
 		pile.forEach((e, k) => {
 			const el = els.get(e.i);
-			if (el) tossIn(el, next.get(e.i)!, sizeOf(e.i).h, k, pile.length, reduce);
+			if (el) tossWhenReady(e.i, el, tossDelay(k, pile.length, reduce), reduce);
 		});
 		return;
 	}
@@ -1120,10 +1145,12 @@ async function applyLayout(kind: Kind) {
 		const el = els.get(i);
 		const t = next.get(i)!;
 		if (!el) return;
+		if (mode.value === 'pile' && (!before.has(i) || !hasScan(el))) {
+			tossWhenReady(i, el, tossDelay(k, order.length, reduce), reduce);
+			return;
+		}
 		if (!before.has(i)) {
-			if (mode.value === 'pile') {
-				tossIn(el, t, sizeOf(i).h, k, order.length, reduce);
-			} else if (unseen(i, t.y, t.y + 40, t.s)) {
+			if (unseen(i, t.y, t.y + 40, t.s)) {
 				place(el, t);
 			} else {
 				gsap.set(el, {
@@ -1194,17 +1221,91 @@ function drop(i: number) {
 	if (!targets.has(i)) rendered.value = rendered.value.filter((x) => x !== i);
 }
 
+/* Only a print with a picture on it gets tossed. One whose scan is still on its
+   way waits off the desk and is thrown when it arrives; one whose scan won't
+   load is left out, so the pile never shows blank paper. */
+
+/** Prints waiting for their scans. The value marks which wait it is, so an old one can't throw it. */
+const waiting = new Map<number, symbol>();
+
+const hasScan = (el: HTMLElement) => (el.querySelector('img')?.naturalWidth ?? 0) > 0;
+
+function release(i: number) {
+	waiting.delete(i);
+	const el = els.get(i);
+	if (el) el.style.visibility = '';
+}
+
+/** Whether a print's scan loaded, trying a second time if it fails. */
+function scanArrives(img: HTMLImageElement): Promise<boolean> {
+	return new Promise((resolve) => {
+		let retried = false;
+		const stop = () => {
+			img.removeEventListener('load', onLoad);
+			img.removeEventListener('error', onError);
+		};
+		const onLoad = () => {
+			stop();
+			img.classList.add('is-loaded');
+			const done = () => resolve(true);
+			img.decode().then(done, done);
+		};
+		const onError = () => {
+			if (retried) {
+				stop();
+				return resolve(false);
+			}
+			retried = true;
+			window.setTimeout(() => (img.src = img.src), 1200);
+		};
+		if (img.naturalWidth > 0) return onLoad();
+		img.addEventListener('load', onLoad);
+		img.addEventListener('error', onError);
+		if (img.complete) onError();
+	});
+}
+
+/** Toss a print in `delay` seconds, or as soon after that as its scan is here. */
+async function tossWhenReady(i: number, el: HTMLElement, delay: number, reduce: boolean) {
+	// Already waiting: it'll be thrown to wherever this layout puts it.
+	if (waiting.has(i)) return;
+	const img = el.querySelector('img');
+	if (!img) return;
+	const due = performance.now() + delay * 1000;
+	const wait = Symbol();
+	waiting.set(i, wait);
+	gsap.killTweensOf(el);
+	// Parked where it'll land, in case the desk is filed into strips before then.
+	const spot = targets.get(i);
+	if (spot) gsap.set(el, { xPercent: -50, yPercent: -50, x: spot.x, y: spot.y, rotation: spot.r, scale: spot.s, opacity: 0 });
+	el.style.visibility = 'hidden';
+	const ok = await scanArrives(img);
+	if (waiting.get(i) !== wait) return;
+	release(i);
+	const t = targets.get(i);
+	if (!t) return;
+	if (ok) return tossIn(el, t, sizeOf(i).h, Math.max(0, (due - performance.now()) / 1000), reduce);
+	broken.add(i);
+	pile = pile.filter((e) => e.i !== i);
+	targets.delete(i);
+	drop(i);
+}
+
+/** When the k-th of n prints is thrown, in seconds. */
+const tossDelay = (k: number, n: number, reduce: boolean) =>
+	reduce ? Math.min(k * 0.01, 0.4) : 0.15 + k * Math.min(0.05, 1.8 / Math.max(1, n));
+
 /**
  * One print thrown onto the desk from the viewer's side: it rises off the
  * bottom edge large (close to the camera), shrinks as it falls to the
  * surface, touches down a little short, and skids into place.
  */
-function tossIn(el: HTMLElement, t: Target, h: number, k: number, n: number, reduce: boolean) {
+function tossIn(el: HTMLElement, t: Target, h: number, delay: number, reduce: boolean) {
 	const lift = el.firstElementChild as HTMLElement | null;
 	gsap.killTweensOf([el, lift]);
 	if (reduce) {
 		gsap.set(el, { xPercent: -50, yPercent: -50, x: t.x, y: t.y, rotation: t.r, scale: t.s, opacity: 0, zIndex: t.z * 2 });
-		gsap.to(el, { opacity: 1, duration: 0.4, delay: Math.min(k * 0.01, 0.4) });
+		gsap.to(el, { opacity: 1, duration: 0.4, delay });
 		return;
 	}
 	// Thrown from below the screen's bottom edge, wherever the view is on the desk.
@@ -1216,7 +1317,6 @@ function tossIn(el: HTMLElement, t: Target, h: number, k: number, n: number, red
 	const skid = 12 + Math.random() * 22;
 	const spin = (Math.random() - 0.5) * 80;
 	const flight = 0.5 + Math.random() * 0.15;
-	const each = Math.min(0.05, 1.8 / Math.max(1, n));
 
 	gsap.set(el, {
 		xPercent: -50,
@@ -1230,7 +1330,7 @@ function tossIn(el: HTMLElement, t: Target, h: number, k: number, n: number, red
 	});
 	if (lift) gsap.set(lift, { opacity: 1 });
 	gsap
-		.timeline({ delay: 0.15 + k * each })
+		.timeline({ delay })
 		.to(el, { opacity: 1, duration: 0.1, ease: 'none' }, 0)
 		.to(el, { x: t.x - (dx / len) * skid, y: t.y - (dy / len) * skid, duration: flight, ease: 'power1.out' }, 0)
 		.to(el, { scale: t.s, duration: flight, ease: 'power2.in' }, 0)
@@ -1263,16 +1363,15 @@ async function retoss() {
 			});
 		});
 	}
+	waiting.clear();
 	buildPile();
-	await Promise.all([preload(topOfPile()), new Promise((r) => setTimeout(r, reduce ? 0 : 520))]);
+	await Promise.all([preloadPile(), new Promise((r) => setTimeout(r, reduce ? 0 : 520))]);
 	if (my !== gen) return;
 	targets = new Map();
 	rendered.value = [];
 	await nextTick();
 	applyLayout('toss');
 }
-
-const topOfPile = (n = 24) => pile.slice(-n).map((e) => e.i);
 
 /** Heading for one group: what it is, its name, and how much is in it. */
 function groupInfo(f: FacetKey, key: string) {
@@ -1870,7 +1969,7 @@ onMounted(async () => {
 
 	if (mode.value === 'pile') {
 		buildPile();
-		await preload(topOfPile());
+		await preloadPile();
 		if (!deskRef.value) return;
 		await applyLayout('toss');
 	} else {
@@ -1890,6 +1989,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
 	gen++;
+	waiting.clear();
 	narrowQuery?.removeEventListener('change', onNarrow);
 	chromeObserver?.disconnect();
 	window.clearTimeout(chromeTimer);
@@ -2395,11 +2495,15 @@ onBeforeUnmount(() => {
 	pointer-events: none;
 	user-select: none;
 	-webkit-user-drag: none;
-	transition: opacity 400ms ease;
 }
 
 .print-body img.is-loaded {
 	opacity: 1;
+}
+
+/* Frames fade in as their scans load. A tossed print already has its picture. */
+.is-grid .print-body img {
+	transition: opacity 400ms ease;
 }
 
 /* Filed into strips, each frame carries its negative over the positive: the
