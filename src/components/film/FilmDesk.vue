@@ -245,7 +245,7 @@
 		</div>
 
 
-		<PhotoLightbox />
+		<FilmLightbox ref="lightbox" />
 	</div>
 </template>
 
@@ -253,14 +253,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { gsap } from 'gsap';
 
-import PhotoLightbox from '../PhotoLightbox.vue';
 import FilmFilterDock from './FilmFilterDock.vue';
 import '@fontsource/permanent-marker/400.css';
 
 import FilmCanister from './FilmCanister.vue';
+import FilmLightbox from './FilmLightbox.vue';
 import FilmRollStrip from './FilmRollStrip.vue';
 import type { LoadedNow } from '../../utils/published';
 import { bestSplit } from './canister';
+import { clock, type Shot, type ShotLink } from './shot';
 import { unpackFilmPhotos } from './data';
 import { negativeBaseVars, negativeFilter, negativeFilterId, type NegativeProfileKey } from './negative';
 import { bunnyUrl } from '../../utils/bunny';
@@ -641,74 +642,93 @@ const printSrc = (i: number) => {
 	return long ? scanUrl(i, long) : thumbUrl(i);
 };
 
-const fullDates = new Map<string, string>();
-const fullDate = (iso: string) => {
-	let label = fullDates.get(iso);
-	if (!label) {
-		label = new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', {
-			year: 'numeric',
-			month: 'long',
-			day: 'numeric',
-			timeZone: 'UTC',
-		});
-		fullDates.set(iso, label);
-	}
-	return label;
-};
-
 function printLabel(i: number) {
 	const p = photos[i];
 	const roll = props.rolls[p.r];
 	return `${p.c ? `${p.c}. ` : ''}Frame ${p.n} of ${roll.title} — ${roll.cameraLabel}, ${roll.stockLabel}`;
 }
 
-type LightboxRecord = ReturnType<typeof buildLightboxRecord>;
-const lightboxRecords = new Map<number, LightboxRecord>();
-const toLightbox = (i: number) => {
-	let record = lightboxRecords.get(i);
-	if (!record) lightboxRecords.set(i, (record = buildLightboxRecord(i)));
-	return record;
+/* ── The lightbox ───────────────────────────────────────────────────── */
+
+const lightbox = ref<InstanceType<typeof FilmLightbox> | null>(null);
+
+/** Each roll's frames on the desk (photos come roll by roll, in frame order). */
+const rollFrames = props.rolls.map((): number[] => []);
+photos.forEach((p, i) => rollFrames[p.r].push(i));
+
+// Built as they're looked at, once: the viewer asks for the same frames over and over.
+const shots = new Map<number, Shot>();
+const toShot = (i: number): Shot => {
+	let shot = shots.get(i);
+	if (!shot) shots.set(i, (shot = buildShot(i)));
+	return shot;
 };
 
-function buildLightboxRecord(i: number) {
+const rollLinks = new Map<number, ShotLink[]>();
+/** Ways onward from a roll: the next one shot that day, its camera's and its film's other rolls, the logbook. */
+function linksFor(r: number): ShotLink[] {
+	const known = rollLinks.get(r);
+	if (known) return known;
+	const roll = props.rolls[r];
+	const links: ShotLink[] = [];
+	const times = (k: number) => rollFrames[k].flatMap((i) => (photos[i].y?.t ? [photos[i].y!.t!] : []));
+	const mine = times(r);
+	if (mine.length) {
+		const end = Math.max(...mine);
+		const later = props.rolls
+			.map((_, k) => ({ k, start: k === r ? 0 : Math.min(...times(k)) }))
+			.filter(({ start }) => start > end && Math.floor(start / 86_400) === Math.floor(end / 86_400))
+			.sort((x, y) => x.start - y.start)[0];
+		if (later) links.push({ label: `Later that day: ${props.rolls[later.k].title}, ${clock(later.start)}`, run: () => openRoll(later.k) });
+	}
+	links.push({ label: 'Lay this roll out on the desk', run: () => leaveFor(() => viewRoll(r)) });
+	const same = (f: 'camera' | 'stock') => props.rolls.filter((x) => x[f] === roll[f]).length;
+	const every = (n: number) => (n === 2 ? 'Both' : `All ${n}`);
+	if (same('camera') > 1) links.push({ label: `${every(same('camera'))} rolls from the ${roll.cameraLabel}`, run: () => leaveFor(() => only('camera', roll.camera)) });
+	if (same('stock') > 1) links.push({ label: `${every(same('stock'))} rolls of ${roll.stockLabel}`, run: () => leaveFor(() => only('stock', roll.stock)) });
+	if (roll.labCode) links.push({ label: `${roll.labCode} in the logbook`, href: `https://lab.timo3.dev/rolls/${encodeURIComponent(roll.labCode)}/` });
+	rollLinks.set(r, links);
+	return links;
+}
+
+function buildShot(i: number): Shot {
 	const p = photos[i];
 	const roll = props.rolls[p.r];
-	// What the shoot.dev.scan logbook shares for this frame: settings in the lightbox's
-	// spec rows (the same ones a digital shoot's EXIF fills), the place, a note.
-	const e = p.e;
-	const hasExposure = !!(e && (e.a || e.s || e.l || e.fl || e.i));
+	const large = { width: 2000, format: 'webp', quality: 90 } as const;
+	// An edit that crops the scan can't be laid over it.
+	const o = p.y?.o;
+	const uncropped = o && p.w && p.h && Math.abs(o[1] / o[2] / (p.w / p.h) - 1) < 0.01;
 	return {
-		filename: p.f,
-		caption: p.c ?? e?.nt ?? '',
-		label: `${roll.title} — Frame ${p.n}`,
-		...(hasExposure
-			? { exif: { lens: e!.l, aperture: e!.a, shutterSpeed: e!.s, iso: e!.i, focalLength: e!.fl } }
-			: {}),
-		...(e?.pl ? { location: { name: e.pl } } : {}),
-		fullUrl: bunnyUrl(scanPath(i), { width: 2000, format: 'webp', quality: 90 }),
+		key: scanPath(i),
+		full: bunnyUrl(scanPath(i), large),
+		thumb: thumbUrl(i),
+		...(uncropped ? { labScan: bunnyUrl(o[0], large) } : {}),
+		w: p.w,
+		h: p.h,
 		negative: `url(#${negativeFilterId(roll.negative, p.x)})`,
-		thumbUrl: thumbUrl(i),
-		width: p.w,
-		height: p.h,
-		// The title already names the roll and frame; these are the rest of the folder name + live logbook context.
-		details: [
-			{ label: 'Camera', value: roll.cameraLabel },
-			{
-				label: 'Film',
-				value:
-					roll.ratedIso && roll.boxIso && roll.ratedIso !== roll.boxIso
-						? `${roll.stockLabel} @ EI ${roll.ratedIso}${roll.devPush ? ` (${roll.devPush > 0 ? `+${roll.devPush}` : `−${-roll.devPush}`})` : ''}`
-						: roll.devPush
-							? `${roll.stockLabel} (${roll.devPush > 0 ? `push +${roll.devPush}` : `pull −${-roll.devPush}`})`
-							: roll.stockLabel,
-			},
-			{ label: 'Lab', value: roll.labLabel },
-			{ label: 'Developed', value: fullDate(roll.developed) },
-			...(roll.labCode
-				? [{ label: 'Shooting log', value: `${roll.labCode} ↗`, href: `https://lab.timo3.dev/rolls/${encodeURIComponent(roll.labCode)}/` }]
-				: []),
-		],
+		caption: p.c ?? p.e?.nt,
+		n: p.n,
+		last: roll.firstFrame + roll.count - 1,
+		tone: p.t,
+		e: p.e,
+		y: p.y,
+		roll,
+		links: linksFor(p.r),
 	};
+}
+
+const openRoll = (r: number) => lightbox.value?.open(rollFrames[r], 0, toShot);
+
+/** Put the viewer away, then rearrange the desk. */
+function leaveFor(then: () => void) {
+	lightbox.value?.close();
+	then();
+}
+
+/** File the desk by one value alone. */
+function only(f: FacetKey, value: string) {
+	clearAll();
+	toggle(f, value);
 }
 
 /* ── Geometry ───────────────────────────────────────────────────────── */
@@ -1861,20 +1881,13 @@ function onPrintClick(i: number) {
 		suppressClick = false;
 		return;
 	}
-	// A print picked off the pile opens on its own; once a roll or filter has
-	// filed the desk into strips, the lightbox steps through those frames. A
-	// print still on its way out of a re-file isn't in them: it opens alone.
-	const filed = mode.value === 'pile' ? [i] : groups.value.flatMap((g) => g.items);
-	const list = filed.includes(i) ? filed : [i];
+	// A print picked off the pile opens with the rest of its roll; once a roll or
+	// filter has filed the desk into strips, the lightbox steps through all of
+	// those. A print still on its way out of a re-file isn't in them.
+	const filed = mode.value === 'pile' ? [] : groups.value.flatMap((g) => g.items);
+	const list = filed.includes(i) ? filed : rollFrames[photos[i].r];
 	// From a strip of negatives, the lightbox scans the frame into a positive.
-	const scan = negative.value && mode.value === 'grid';
-	// A print viewed on its own can take you to the rest of its roll.
-	const action = list.length === 1 ? { label: 'View entire roll', run: () => viewRoll(photos[i].r) } : undefined;
-	window.dispatchEvent(
-		new CustomEvent('open-lightbox', {
-			detail: { photos: list.map(toLightbox), index: list.indexOf(i), negative: scan, action },
-		})
-	);
+	lightbox.value?.open(list, list.indexOf(i), toShot, { scan: negative.value && mode.value === 'grid' });
 }
 
 /** Lay out just this roll on the desk, whatever was filed before, and bring
@@ -1965,7 +1978,7 @@ onMounted(async () => {
 	const need = printLong.value * world.home * dpr;
 	thumbLong = THUMB_STEPS.find((s) => s >= need) ?? THUMB_STEPS[THUMB_STEPS.length - 1];
 	thumbUrls.clear();
-	lightboxRecords.clear();
+	shots.clear();
 
 	if (mode.value === 'pile') {
 		buildPile();

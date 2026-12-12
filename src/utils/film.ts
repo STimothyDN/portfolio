@@ -1,5 +1,5 @@
 import { frameExposure, isMonochrome as monochrome, negativeProfileKey } from '../components/film/negative';
-import type { FilmPhotoData, FilmRollData, PublicExposure } from '../components/film/types';
+import type { FilmPhotoData, FilmRollData, FrameStory, PublicExposure, RollStory } from '../components/film/types';
 import type { PublishedExposures } from './published';
 import { setCdnAccess } from './bunny';
 
@@ -54,7 +54,13 @@ export interface PublicRollMeta {
 	ratedIso: number | null;
 	boxIso: number | null;
 	devPush: number | null;
+	/** Frame number of the first scan, and whether the strip was scanned from its far end. */
+	firstFrame?: number;
+	reversed?: boolean;
 }
+
+/** How a roll's photos were made: its kit and dates, and each frame's time and light by filename. */
+export type PublicStory = RollStory & { frames: Record<string, FrameStory> };
 
 interface PublicDesk {
 	cdnBase: string;
@@ -64,6 +70,7 @@ interface PublicDesk {
 	marks: Record<string, Record<string, number>>;
 	loaded: LoadedNow[];
 	rollMeta?: Record<string, PublicRollMeta>;
+	stories?: Record<string, PublicStory>;
 	access?: Record<string, string>;
 }
 
@@ -76,6 +83,8 @@ export interface FilmDesk {
 	marks: PublicDesk['marks'];
 	loaded: LoadedNow[];
 	rollMeta: Record<string, PublicRollMeta>;
+	/** Empty until the owner shows how the photos were made. */
+	stories: Record<string, PublicStory>;
 }
 
 const API = (
@@ -84,7 +93,7 @@ const API = (
 	'https://lab.timo3.dev/api'
 ).replace(/\/$/, '');
 
-const EMPTY: FilmDesk = { ok: false, rolls: [], labels: { cameras: {}, stocks: {}, labs: {}, brands: {} }, exposures: {}, marks: {}, loaded: [], rollMeta: {} };
+const EMPTY: FilmDesk = { ok: false, rolls: [], labels: { cameras: {}, stocks: {}, labs: {}, brands: {} }, exposures: {}, marks: {}, loaded: [], rollMeta: {}, stories: {} };
 // Once per build; on the server (the old lab's pages) every minute; in dev every few seconds.
 const FRESH_FOR_MS = import.meta.env.DEV ? 3_000 : 60_000;
 let cached: { at: number; desk: Promise<FilmDesk> } | undefined;
@@ -99,12 +108,21 @@ async function fetchDesk(): Promise<FilmDesk> {
 		const raw = (await res.json()) as PublicDesk;
 		const desk: FilmDesk = {
 			ok: true,
-			rolls: raw.rolls.map(({ id, developed, ...data }) => ({ id, data: { ...data, developed: new Date(`${developed.slice(0, 10)}T00:00:00Z`) } })),
+			rolls: raw.rolls.map(({ id, developed, ...data }) => ({
+				id,
+				data: {
+					...data,
+					// A strip scanned from its far end: back into the order it was shot.
+					photos: raw.rollMeta?.[id]?.reversed ? [...data.photos].reverse() : data.photos,
+					developed: new Date(`${developed.slice(0, 10)}T00:00:00Z`),
+				},
+			})),
 			labels: { cameras: {}, stocks: {}, labs: {}, brands: {}, ...raw.labels },
 			exposures: raw.exposures ?? {},
 			marks: raw.marks ?? {},
 			loaded: raw.loaded ?? [],
 			rollMeta: raw.rollMeta ?? {},
+			stories: raw.stories ?? {},
 		};
 		lastGood = desk;
 		labels = desk.labels;
@@ -192,7 +210,8 @@ export function toFilmDeskData(
 	rolls: FilmRoll[],
 	published?: PublishedExposures,
 	marks?: Map<string, Map<string, number>>,
-	rollMeta?: Record<string, PublicRollMeta>
+	rollMeta?: Record<string, PublicRollMeta>,
+	stories?: Record<string, PublicStory>
 ): { rolls: FilmRollData[]; photos: FilmPhotoData[] } {
 	// A mark from the lab's contact sheet overrides the uploaded rating: a reject sinks to the bottom of the pile.
 	const priorityOf = (rollId: string, photo: FilmRoll['data']['photos'][number]) => {
@@ -217,6 +236,7 @@ export function toFilmDeskData(
 			.map(({ photo }) => ({ file: photo.filename, exposure: exposureOf(photo) }));
 		const stockLabel = filmLabel('stocks', data.stock);
 		const stockBrand = filmBrand('stocks', data.stock);
+		const story = stories?.[roll.id];
 		return {
 			id: roll.id,
 			title: data.title,
@@ -235,6 +255,8 @@ export function toFilmDeskData(
 			folder: rollFolder(roll),
 			count: data.photos.length,
 			previews,
+			firstFrame: rollMeta?.[roll.id]?.firstFrame ?? 1,
+			...(story ? { story: { nickname: story.nickname, lens: story.lens, comp: story.comp, dates: story.dates } } : {}),
 			...(rollMeta?.[roll.id]
 				? {
 						labCode: rollMeta[roll.id].code,
@@ -248,6 +270,8 @@ export function toFilmDeskData(
 
 	const photos = rolls.flatMap((roll, r) => {
 		const shared = published?.get(roll.id);
+		const made = stories?.[roll.id]?.frames;
+		const first = rollMeta?.[roll.id]?.firstFrame ?? 1;
 		return roll.data.photos.map(
 			(photo, i): FilmPhotoData => ({
 				r,
@@ -255,10 +279,12 @@ export function toFilmDeskData(
 				w: photo.width,
 				h: photo.height,
 				p: priorityOf(roll.id, photo),
-				n: i + 1,
+				n: first + i,
 				x: exposureOf(photo),
+				...(photo.tone ? { t: photo.tone } : {}),
 				...(photo.caption ? { c: photo.caption } : {}),
 				...(shared?.has(photo.filename) ? { e: shared.get(photo.filename) } : {}),
+				...(made?.[photo.filename] ? { y: made[photo.filename] } : {}),
 			})
 		);
 	});

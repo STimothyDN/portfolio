@@ -45,13 +45,43 @@ export interface FilmRollData {
 	ratedIso?: number | null;
 	boxIso?: number | null;
 	devPush?: number | null;
+	/** Frame number of the first scan (0 when the lab scanned a frame 0). */
+	firstFrame: number;
+	/** The roll's kit and dates, when the owner shows them. */
+	story?: RollStory;
+}
+
+/** How a roll was shot and where it went, as shoot.dev.scan shares it. */
+export interface RollStory {
+	nickname?: string;
+	lens?: string;
+	/** Exposure compensation for the whole roll, in stops. */
+	comp?: number;
+	/** YYYY-MM-DD it reached each stage. */
+	dates: Partial<Record<'storage' | 'camera' | 'shot' | 'lab' | 'scanned' | 'negatives', string>>;
+}
+
+/** When a frame was taken and how. Short keys: it ships with every timed or edited scan. */
+export interface FrameStory {
+	/** The clock where it was taken, as seconds since 1970 read as if UTC. */
+	t?: number;
+	/** The sun then: degrees up, then sunrise and sunset in minutes after midnight. */
+	s?: [number, number, number];
+	/** Its lens, when it isn't the roll's. */
+	l?: string;
+	/** Focal length, mm. */
+	fl?: number;
+	/** Flash fired. */
+	fh?: true;
+	/** The lab's scan this one is an edit of: [path on the CDN, width, height]. */
+	o?: [string, number, number];
 }
 
 /**
  * One scan, kept terse because every frame on every roll ships in the island's
  * props: r = roll index, f = filename, w/h = pixel size, p = priority (1–5),
  * n = frame number within the roll, x = exposure in stops (from the scan's
- * tone; sets its negative's density), c = optional caption.
+ * tone; sets its negative's density), t = that tone, c = optional caption.
  */
 export interface FilmPhotoData {
 	r: number;
@@ -61,9 +91,13 @@ export interface FilmPhotoData {
 	p: number;
 	n: number;
 	x: number;
+	/** Black point, key and white point, 0–1. */
+	t?: [number, number, number];
 	c?: string;
 	/** What the shoot.dev.scan logbook shares for this frame (exposure, lens, place, note). */
 	e?: PublicExposure;
+	/** When and how it was made, when the owner shows it. */
+	y?: FrameStory;
 }
 
 /**

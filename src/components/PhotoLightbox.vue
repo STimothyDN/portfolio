@@ -8,7 +8,7 @@
 				v-if="isOpen"
 				ref="overlayRef"
 				class="overlay"
-				:class="{ 'chrome-hidden': !chromeVisible, 'info-open': showInfo && hasInfo, 'scan-mode': scanMode }"
+				:class="{ 'chrome-hidden': !chromeVisible, 'info-open': showInfo && hasInfo }"
 				role="dialog"
 				aria-modal="true"
 				:aria-label="current?.caption || current?.label || 'Photo viewer'"
@@ -59,7 +59,6 @@
 								<div
 									class="photo"
 									:class="{ 'is-loaded': loadedSrc === current?.fullUrl }"
-									:style="scanMode ? { '--neg': current?.negative } : undefined"
 									:key="current?.fullUrl"
 								>
 									<!-- Blur-up: the grid thumb holds the frame while the full
@@ -74,36 +73,15 @@
 										:style="current?.width && current?.height ? { aspectRatio: `${current.width} / ${current.height}` } : undefined"
 										@load="loadedSrc = current?.fullUrl"
 									/>
-									<!-- Opened from a strip of negatives: the frame arrives as the
-									     negative and a light bar scans it into the positive. -->
-									<template v-if="scanMode">
-										<div
-											class="scan-negative"
-											:class="{ 'is-running': loadedSrc === current?.fullUrl }"
-											aria-hidden="true"
-										>
-											<img :src="current?.fullUrl" alt="" decoding="async" />
-										</div>
-										<div
-											class="scan-bar"
-											:class="{ 'is-running': loadedSrc === current?.fullUrl }"
-											aria-hidden="true"
-										></div>
-									</template>
 								</div>
 							</Transition>
 						</div>
-						<figcaption class="plate-line" :class="{ 'has-action': action && !hasSiblings }">
+						<figcaption class="plate-line">
 							<span v-if="current?.caption || current?.label" class="plate-caption">{{
 								current.caption || current.label
 							}}</span>
 							<span v-else class="plate-caption plate-caption--empty">Untitled</span>
 							<span v-if="hasSiblings" class="plate-counter">{{ pad(currentIndex + 1) }} — {{ pad(list.length) }}</span>
-							<!-- A lone photo can offer a way onward (the film desk: its whole roll). -->
-							<button v-else-if="action" type="button" class="plate-action" @click="runAction">
-								<span class="plate-action-label">{{ action.label }}</span>
-								<span class="plate-action-arrow" aria-hidden="true">→</span>
-							</button>
 						</figcaption>
 					</figure>
 				</div>
@@ -139,14 +117,6 @@
 								<dt>Captured</dt>
 								<dd>{{ formattedCapturedAt }}</dd>
 							</div>
-							<!-- Free-form rows (film frames have no EXIF; their roll supplies these). -->
-							<div v-for="d in current?.details ?? []" :key="d.label" class="spec">
-								<dt>{{ d.label }}</dt>
-								<dd>
-									<a v-if="d.href" class="map-link" :href="d.href" target="_blank" rel="noopener">{{ d.value }}</a>
-									<template v-else>{{ d.value }}</template>
-								</dd>
-							</div>
 							<div v-if="formattedLocation" class="spec">
 								<dt>Location</dt>
 								<dd>
@@ -180,7 +150,7 @@ const icons = { close: closeIcon, info, caretLeft, caretRight };
 // read on first open: a shoot page carries its own shoot, the photography
 // index every inline panel's. open-lightbox events name the shoot by slug, so
 // one lightbox serves them all (a slug the page doesn't carry is ignored).
-// The film desk instead passes its own ad-hoc list with each event.
+// The film desk has its own viewer (film/FilmLightbox.vue).
 let pageSets;
 const unpackedSets = new Map();
 function photosFor(slug) {
@@ -210,9 +180,6 @@ const closeButtonRef = ref(null);
 const overlayRef = ref(null);
 // Photo records are immutable — no need for deep reactivity on hundreds of them.
 const activeSet = shallowRef(null);
-const action = shallowRef(null);
-// Scan each frame in from its negative (the film desk's negative view).
-const scanMode = ref(false);
 let lastFocusedElement = null;
 let touchStartX = 0;
 let idleTimer = null;
@@ -224,7 +191,7 @@ const canIdleHide =
 const list = computed(() => activeSet.value ?? []);
 const current = computed(() => list.value[currentIndex.value]);
 const hasInfo = computed(() =>
-	Boolean(current.value?.exif || current.value?.location || current.value?.details?.length)
+	Boolean(current.value?.exif || current.value?.location)
 );
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -307,7 +274,7 @@ function close() {
 	if (lastFocusedElement instanceof HTMLElement) lastFocusedElement.focus();
 }
 
-// A lone photo (one picked off the film pile) has nothing to step to.
+// A shoot of one photo has nothing to step to.
 const hasSiblings = computed(() => list.value.length > 1);
 
 function next() {
@@ -375,32 +342,11 @@ function onTouchEnd(e) {
 }
 
 function resolveAndOpen(detail) {
-	// Ad-hoc list (the film desk): whatever is on the desk right now, plus an
-	// optional { label, run } way onward from a lone photo.
-	if (Array.isArray(detail?.photos)) {
-		if (!detail.photos.length) return false;
-		activeSet.value = detail.photos;
-		action.value = detail.action ?? null;
-		scanMode.value =
-			Boolean(detail.negative) && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-		open(detail.index ?? 0);
-		return true;
-	}
 	const set = photosFor(detail?.shootSlug);
 	if (!set) return false;
-	scanMode.value = false;
-	action.value = null;
 	activeSet.value = set;
 	open(detail?.index ?? 0);
 	return true;
-}
-
-// Leave the viewer first (focus returns to the photo's trigger), then hand
-// over to whoever offered the action.
-function runAction() {
-	const run = action.value?.run;
-	close();
-	run?.();
 }
 
 function onOpenLightbox(e) {
@@ -557,66 +503,6 @@ onBeforeUnmount(() => {
 	font-variant-caps: all-small-caps;
 	letter-spacing: 0.14em;
 	color: rgba(243, 239, 233, 0.55);
-}
-
-/* The way onward sits where the counter would, flush with the print's right
- * edge: this line doesn't widen the frame (width 0, then 100% of it), and
- * when a long caption leaves no room the action drops to its own line. */
-.plate-line.has-action {
-	flex-wrap: wrap;
-	row-gap: 0.35rem;
-	width: 0;
-	min-width: 100%;
-}
-
-.plate-action {
-	flex-shrink: 0;
-	display: inline-flex;
-	align-items: baseline;
-	gap: 0.4em;
-	margin-left: auto;
-	padding: 0;
-	border: 0;
-	background: none;
-	font: inherit;
-	font-size: var(--text-sm, 0.875rem);
-	font-variant-caps: all-small-caps;
-	letter-spacing: 0.14em;
-	white-space: nowrap;
-	color: rgba(243, 239, 233, 0.78);
-	cursor: pointer;
-	transition: color 0.2s ease;
-}
-
-.plate-action-label {
-	text-decoration: 1px solid underline;
-	text-decoration-color: rgba(243, 239, 233, 0.3);
-	text-underline-offset: 0.3em;
-	transition: text-decoration-color 0.2s ease;
-}
-
-.plate-action:hover,
-.plate-action:focus-visible {
-	color: #f3efe9;
-}
-
-.plate-action:hover .plate-action-label,
-.plate-action:focus-visible .plate-action-label {
-	text-decoration-color: currentColor;
-}
-
-.plate-action:focus-visible {
-	outline: 2px solid rgba(243, 239, 233, 0.9);
-	outline-offset: 4px;
-	border-radius: 2px;
-}
-
-.plate-action-arrow {
-	transition: translate 0.2s ease;
-}
-
-.plate-action:hover .plate-action-arrow {
-	translate: 0.2em 0;
 }
 
 /* ── Controls: frosted glass, asleep when the cursor is ── */
@@ -820,76 +706,6 @@ onBeforeUnmount(() => {
 	border-width: 0;
 }
 
-/* ── Negative scan (from the film desk's negative view) ── */
-
-/* While the full scan loads, the placeholder is a negative too. Each frame's
-   negative filter (its stock and exposure, in --neg) is the film desk's. */
-.scan-mode .photo-thumb {
-	filter: var(--neg) blur(20px);
-}
-
-.scan-negative {
-	position: absolute;
-	inset: 0;
-	opacity: 0;
-	pointer-events: none;
-}
-
-.scan-negative img {
-	display: block;
-	width: 100%;
-	height: 100%;
-	object-fit: contain;
-	filter: var(--neg);
-}
-
-/* The negative peels away top to bottom behind the moving light bar. */
-.scan-negative.is-running {
-	opacity: 1;
-	animation: scan-reveal 1.9s 0.35s cubic-bezier(0.5, 0, 0.25, 1) forwards;
-}
-
-@keyframes scan-reveal {
-	from {
-		clip-path: inset(0 0 0 0);
-	}
-	to {
-		clip-path: inset(100% 0 0 0);
-	}
-}
-
-.scan-bar {
-	position: absolute;
-	left: -1%;
-	right: -1%;
-	top: 0;
-	height: 3px;
-	opacity: 0;
-	background: linear-gradient(90deg, transparent, rgba(255, 250, 236, 0.95) 12%, rgba(255, 250, 236, 0.95) 88%, transparent);
-	box-shadow:
-		0 0 14px 4px rgba(255, 238, 205, 0.55),
-		0 0 48px 10px rgba(255, 226, 180, 0.25);
-	pointer-events: none;
-}
-
-.scan-bar.is-running {
-	animation: scan-bar 1.9s 0.35s cubic-bezier(0.5, 0, 0.25, 1) forwards;
-}
-
-@keyframes scan-bar {
-	0% {
-		top: 0;
-		opacity: 1;
-	}
-	94% {
-		opacity: 1;
-	}
-	100% {
-		top: 100%;
-		opacity: 0;
-	}
-}
-
 /* ── Transitions ── */
 
 .lightbox-enter-active,
@@ -978,10 +794,6 @@ onBeforeUnmount(() => {
 	.rail-enter-active,
 	.rail-leave-active {
 		transition: none;
-	}
-
-	.plate-action:hover .plate-action-arrow {
-		translate: none;
 	}
 }
 
